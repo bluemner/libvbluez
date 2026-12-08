@@ -1,0 +1,27 @@
+<node>
+  <interface name='org.bluez.LEAdvertisement1'>
+    <method name='Release' />
+    <property name='Type' type='s' access='read' />
+    <property name='ServiceUUIDs' type='as' access='read' />
+    <property name='LocalName' type='s' access='read' />
+    <property name='Appearance' type='q' access='read' />
+    <property name='Discoverable' type='b' access='read' />
+    <property name='Includes' type='as' access='read' />
+  </interface>
+  <interface name='org.freedesktop.DBus.Properties'>
+    <method name='Get'>
+      <arg type='s' direction='in' />
+      <arg type='s' direction='in' />
+      <arg type='v' direction='out' />
+    </method>
+    <method name='GetAll'>
+      <arg name='interface_name' type='s' direction='in' />
+      <arg name='props' type='a{sv}' direction='out' />
+    </method>
+    <method name='Set'>
+      <arg type='s' direction='in' />
+      <arg type='s' direction='in' />
+      <arg type='v' direction='in' />
+    </method>
+  </interface>
+</node>
