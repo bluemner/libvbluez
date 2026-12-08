@@ -1,3 +1,7 @@
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
 #include "vbluez-commands.h"
 #include "macros.h"
 #include <ctype.h>

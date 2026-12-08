@@ -1,3 +1,7 @@
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
 #ifndef __LIB_V_BLUEZ_GATT_H__
 #define __LIB_V_BLUEZ_GATT_H__
 

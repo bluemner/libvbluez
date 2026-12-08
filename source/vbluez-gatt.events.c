@@ -1,3 +1,8 @@
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
+
 #include "vbluez-core.h"
 #include "vbluez-gatt.events.h"
 
@@ -15,10 +20,7 @@
 #include <sys/socket.h>
 
 
-/**
- * Need to emit a property change
- */
-int vbluez_emit_property_change(vbluez_gatt_dbus_info_t *info, const char *property_name)
+static int vbluez_emit_property_change(vbluez_gatt_dbus_info_t *info, const char *property_name)
 {
 
     if (!info || !info->internal.bus || !info->path || !info->bluez_interface || !property_name)
@@ -90,7 +92,7 @@ void vbluez_cleanup_notify_socket(vbluez_gatt_dbus_info_t *info)
     if (info == nullptr)
         return;
 
-    log_debug("ℹ️ Cleaning up notification socket (FD: %d)\n", info->internal.notify_fd);
+    log_debug("ℹ️  Cleaning up notification socket (FD: %d)\n", info->internal.notify_fd);
     close_p(&info->internal.notify_fd);
     info->internal.notify_acquired = false;
     log_debug("✅ Notification socket successfully detached and cleaned up.\n");
@@ -101,7 +103,7 @@ void vbluez_cleanup_write_socket(vbluez_gatt_dbus_info_t *info)
     if (info == nullptr)
         return;
 
-    log_debug("ℹ️ Cleaning up write socket (FD: %d)\n", info->internal.write_fd);
+    log_debug("ℹ️  Cleaning up write socket (FD: %d)\n", info->internal.write_fd);
     close_p(&info->internal.write_fd);
     info->internal.write_acquired = false;
     log_debug("✅ Write socket successfully detached and cleaned up.\n");

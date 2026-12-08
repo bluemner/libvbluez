@@ -46,7 +46,6 @@ LIB_NAME:=libvbluez.so
 LIB_SDL_NAME:=libvbluez.sdl.so
 TEST_BIN:=vbluez-test
 
-#.PHONY: all dir clean build_helper_debug build_helper_release setcap_helper install_helper
 .PHONY: all dir clean test_debug test_debug_run test_release build_c_debug_lib
 
 

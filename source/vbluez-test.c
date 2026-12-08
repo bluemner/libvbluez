@@ -1,3 +1,7 @@
+/**
+ * SPDX-License-Identifier: BSD-3-Clause
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
 #include "macros.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,13 +34,11 @@ static const char *FLAGS_READ_NOTIFY[] = {"read", "notify", NULL};
 int setup(vbluez_t *vbluez)
 {
     log_info("🚀 Testing Top-Down GATT Profile Memory Hierarchy Construction\n");
-    vbluez_profile *profile;
-    vbluez_profile_new(&profile);
-    vbluez_macaddress_from_string("B6:13:21:54:4F:F6", profile->macaddress);
 
-    profile->use_local_macaddress = true;
-    profile->name = "vbluez-test";
-    profile->alias = "vbluez";                                    // Broadcast device name
+    vbluez_profile *profile = vbluez_profile_make(
+        "vbluez-test","vbluez", "B6:13:21:54:4F:F6", true
+    );
+    if (!profile) return -ENOMEM;
     
     profile->advertisement = vbluez_dbus_advertisement_make(
         nullptr,
@@ -110,8 +112,6 @@ int setup(vbluez_t *vbluez)
     log_info(" ├── Firmware Revision: %s\n", profile->service_info->firmware_revision);
     log_info(" └── Software Revision: %s\n", profile->service_info->software_revision);
 
-
-
     log_info("📊 App: %s\n", profile->application->info->path);
     log_info(" └── Service: %s\n", profile->application->services[0]->info->path); 
     log_info("      ├── Char[0]: %s\n",  profile->application->services[0]->characteristics[0]->info->path); 
@@ -127,7 +127,6 @@ int main(void)
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
     log_info("🚀 Initializing Virtual BlueZ sd-dbus Test Harness\n");
-    int exit_code = EXIT_SUCCESS;
 
     _cleanup_vbluez_ vbluez_t *vbluez = calloc(1, sizeof(vbluez_t));
     if (!vbluez)
@@ -144,7 +143,7 @@ int main(void)
     if (vbluez_init(vbluez) != 0)
     {
         log_error("🚨 Critical Failure: vbluez_init failed to bind or connect.\n");
-        exit_code = EXIT_FAILURE;
+        return EXIT_FAILURE;
     }
     log_debug("🟢 Virtual BLE Profile Registered Natively! Advertisement is now active.\n");
     log_debug("ℹ️  Press [Ctrl+C] to gracefully unregister and exit loop.\n");
@@ -191,5 +190,5 @@ int main(void)
     log_info("\n🌀 Shutdown caught. Sweeping peripheral allocations clean\n");
     log_info("🏁 Virtual BLE Peripheral cleanly disconnected. Exit success.\n");
 
-    return exit_code;
+    return EXIT_SUCCESS;
 }

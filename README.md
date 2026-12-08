@@ -112,10 +112,11 @@ sequenceDiagram
 ### 2. Build the GATT Hierarchy & Run the Event Loop
 
 ```c
-#include <signal.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
+#include <unistd.h>
+#include <signal.h>
 #include <systemd/sd-bus.h>
 #include "vbluez.h"
 #include "vbluez-core.h"
@@ -131,101 +132,72 @@ static const uint8_t MOCK_REF_DESC[]   = { 0x01, 0x01 }; /* Report ID 1, Input R
 static const char *FLAGS_READ[]        = { "read", NULL };
 static const char *FLAGS_READ_NOTIFY[] = { "read", "notify", NULL };
 
-/* Helper to allocate and populate a GATT D-Bus node */
-static vbluez_gatt_dbus_info *create_dbus_info_node(
-    const char *uuid, const char *path, const char *interface,
-    const char **flags, void *data, size_t size, const sd_bus_vtable *vtable)
-{
-    vbluez_gatt_dbus_info *info;
-    if (vbluez_gatt_dbus_info_new(&info) < 0) {
-        return NULL;
-    }
-
-    info->uuid            = uuid;
-    info->path            = path;
-    info->bluez_interface = interface;
-    info->flags           = flags;
-    info->data            = data;
-    info->vtable          = vtable;
-    *(size_t *)&info->data_size = size;
-    return info;
-}
-
 int setup_profile(vbluez_t *vbluez)
 {
-    vbluez_profile *profile;
-    vbluez_profile_new(&profile);
-
-    /* 1. Configure Identity, MAC Address, and Advertisement */
-    vbluez_macaddress_from_string("B6:13:21:54:4F:F6", profile->macaddress);
-    profile->name  = "vbluez-test";
-    profile->alias = "vbluez";
-
-    profile->advertisement.adapter          = "/org/bluez/hci0";
-    profile->advertisement.application_path = "/com/vbluez/test";
-    profile->advertisement.path             = "/com/vbluez/adv0";
-    profile->advertisement.local_name       = "Virtual Controller";
-    profile->advertisement.appearance       = APPEARANCE_GAMEPAD;
-    profile->advertisement.type             = "peripheral";
-
-    /* 2. Configure Device Information Service (DIS) Metadata */
-    profile->service_info.manufacture_name  = "Demo";
-    profile->service_info.model_number      = "GATT-v2";
-    profile->service_info.serial_number     = "12345-BT-PLUS";
-    profile->service_info.hardware_revision = "HW-Rev3";
-    profile->service_info.firmware_revision = "FW-sd-dbus-0.9";
-    profile->service_info.software_revision = "SW-Linux-Core";
-
-    /* 3. Build Top-Down GATT Tree: Application -> Service -> Characteristics -> Descriptor */
-    profile->application = calloc(1, sizeof(vbluez_gatt_application));
-    profile->application->info = create_dbus_info_node(
-        NULL, "/com/vbluez/test", ORG_BLUEZ_GATT_APPLICATION_1,
-        NULL, NULL, 0, NULL
+   vbluez_profile *profile = vbluez_profile_make(
+        "vbluez-test","vbluez", "B6:13:21:54:4F:F6", true
+    );
+    if (!profile) return -ENOMEM;
+    
+    profile->advertisement = vbluez_dbus_advertisement_make(
+        nullptr,
+        nullptr,
+        nullptr,
+        "/com/vbluez/adv0", // advertisement path
+        "/org/bluez/hci0",  // Bluetooth Device Adapter path
+        "peripheral", // Type
+        "Virtual Controller", // local name
+        APPEARANCE_GAMEPAD,
+        false
     );
 
-    profile->application->services_size = 1;
-    profile->application->services = calloc(1, sizeof(vbluez_gatt_service *));
-
-    vbluez_gatt_service *service0 = calloc(1, sizeof(vbluez_gatt_service));
-    service0->info = create_dbus_info_node(
-        GATT_SERVICE_HID_UUID, "/com/vbluez/test/service0", ORG_BLUEZ_GATT_SERVICE_1,
-        NULL, NULL, 0, vbluez_gatt_service_vtable
+    profile->service_info = vbluez_service_info_make(
+        "Demo",
+        "GATT-v2",
+        "12345-BT-PLUS",
+        "HW-Rev3",
+        "FW-sd-dbus-0.9",
+        "SW-Linux-Core"
     );
+    // Application A
+    profile->application = vbluez_gatt_application_make(
+        1, nullptr, "/com/vbluez/test", nullptr, nullptr, 0, nullptr);
+    // Service A
+    vbluez_gatt_service *service0 = vbluez_gatt_service_make(
+        2, GATT_SERVICE_HID_UUID, "/com/vbluez/test/service0",
+        nullptr, nullptr, 0, vbluez_gatt_service_vtable);
     profile->application->services[0] = service0;
 
-    service0->characteristics_size = 2;
-    service0->characteristics = calloc(2, sizeof(vbluez_gatt_characteristic *));
-
-    /* Characteristic A: Read-Only HID Report Map */
-    vbluez_gatt_characteristic *char0 = calloc(1, sizeof(vbluez_gatt_characteristic));
-    char0->info = create_dbus_info_node(
-        GATT_CHAR_REPORT_MAP_UUID, "/com/vbluez/test/service0/char0", ORG_BLUEZ_GATT_CHARACTERISTIC_1,
-        FLAGS_READ, (void *)MOCK_REPORT_MAP, sizeof(MOCK_REPORT_MAP),
-        vbluez_gatt_read_characteristic_vtable
-    );
+    // Characteristic A: Read-Only Report Map (No descriptors needed)
+    vbluez_gatt_characteristic *char0 = vbluez_gatt_characteristic_make(
+        0, GATT_CHAR_REPORT_MAP_UUID,
+        "/com/vbluez/test/service0/char0",
+        FLAGS_READ,
+        (void *)MOCK_REPORT_MAP,
+        sizeof(MOCK_REPORT_MAP),
+        vbluez_gatt_read_characteristic_vtable);
+    
     service0->characteristics[0] = char0;
+    // Characteristic B: Input Data Streaming Report (Requires a downstream Descriptor Node)
+    vbluez_gatt_characteristic *char1 = vbluez_gatt_characteristic_make(
+        1, GATT_CHAR_REPORT_UUID,
+        "/com/vbluez/test/service0/char1",
+        FLAGS_READ_NOTIFY,
+        nullptr, 
+        0,
+        vbluez_gatt_notification_characteristic_vtable);
 
-    /* Characteristic B: Input Report with Notify + Report Reference Descriptor */
-    vbluez_gatt_characteristic *char1 = calloc(1, sizeof(vbluez_gatt_characteristic));
-    char1->info = create_dbus_info_node(
-        GATT_CHAR_REPORT_UUID, "/com/vbluez/test/service0/char1", ORG_BLUEZ_GATT_CHARACTERISTIC_1,
-        FLAGS_READ_NOTIFY, NULL, 0,
-        vbluez_gatt_notification_characteristic_vtable
-    );
     service0->characteristics[1] = char1;
-
-    char1->descriptors_size = 1;
-    char1->descriptors = calloc(1, sizeof(vbluez_gatt_descriptor *));
-
-    vbluez_gatt_descriptor *desc0 = calloc(1, sizeof(vbluez_gatt_descriptor));
-    desc0->info = create_dbus_info_node(
-        GATT_DESCRIPTOR_REPORT_REFERENCE_UUID, "/com/vbluez/test/service0/char1/desc0",
-        ORG_BLUEZ_GATT_DESCRIPTOR_1, FLAGS_READ, (void *)MOCK_REF_DESC, sizeof(MOCK_REF_DESC),
+    vbluez_gatt_descriptor *desc0 = vbluez_gatt_descriptor_make(
+        GATT_DESCRIPTOR_REPORT_REFERENCE_UUID,
+        "/com/vbluez/test/service0/char1/desc0",
+        FLAGS_READ,
+        (void *)MOCK_REF_DESC,
+        sizeof(MOCK_REF_DESC),
         vbluez_gatt_descriptor_vtable
     );
     char1->descriptors[0] = desc0;
-
-    /* 4. Attach Profile to vbluez Context */
+    // Attach Profile to vbluez Context
     return vbluez_add_profile(vbluez, profile);
 }
 
@@ -301,3 +273,18 @@ vbluez_power_on("hci0");
 
 1. **High-Speed Socket Mode (`AcquireNotify`)**: If BlueZ acquires a `SOCK_SEQPACKET` file descriptor via `AcquireNotify`, updates are written directly to `notify_fd` with zero D-Bus overhead.
 2. **Standard D-Bus Signal Mode (`StartNotify`)**: If `AcquireNotify` is not used by the host BlueZ version, updates fall back to `org.freedesktop.DBus.Properties.PropertiesChanged` signals on the `"Value"` property.
+
+
+## Licenses and Dependencies
+
+`libvbluez` is under the LGPL-2.1-only [see LICENSE](./LICENSE); 
+
+[source](./source) / [include](./include) files should be marked with `SPDX-License-Identifier` with the correct license used. 
+
+### Maros and Tests
+
+The following Licensed under BSD-3-Clause to allow ease of use in projects
+
+* [./include/macros.h](./include/macros.h) Licensed under BSD-3-Clause
+* [./source/vbluez-test.c](./source/vbluez-test.c) Licensed under BSD-3-Clause
+* [./source/service/vbluez-dbus-helper.test.c](./source/service/vbluez-dbus-helper.test.c) Licensed under BSD-3-Clause

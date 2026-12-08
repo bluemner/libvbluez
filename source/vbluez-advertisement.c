@@ -1,4 +1,7 @@
-// Replace the original BlueZ DBus code with the new sd-dbus code
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
 #include "macros.h"
 #include "vbluez-core.h"
 #include "vbluez-advertisement.h"

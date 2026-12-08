@@ -1,3 +1,7 @@
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
 #include <stdlib.h>
 #include <stdio.h>
 #include "vbluez.h"
@@ -24,7 +28,6 @@ void vbluez_deactivate_profile(vbluez_t *vbluez){
     vbluez->active_profile = -1;
     if(profile->use_local_macaddress){
         vbluez_dbus_reset_macaddress(profile->internal.bus, profile->advertisement->adapter);
-       
     }
 }
 

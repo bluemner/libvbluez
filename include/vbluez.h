@@ -1,3 +1,7 @@
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
 #ifndef __LIB_V_BLUEZ_DLL_H__
 #define __LIB_V_BLUEZ_DLL_H__
 
@@ -75,6 +79,7 @@ DEFINE_FREE_P_FN(vbluez_t, vbluez_free)
  */
 
 int8_t vbluez_activate_profile(vbluez_t *vbluez, int8_t index);
+
 /**
  * Activate profile by name
  * 
@@ -83,7 +88,6 @@ int8_t vbluez_activate_profile(vbluez_t *vbluez, int8_t index);
  * 
  * @returns negative on error or index of profile 
  */
-
 int8_t vbluez_activate_profile_by_name(vbluez_t *vbluez, const char *name);
 
 /**
@@ -97,13 +101,8 @@ void vbluez_deactivate_profile(vbluez_t *vbluez);
  *
  * @note Ownership of @p profile is transferred to the @p vbluez instance, and 
  *       deallocation will be handled via vbluez_free(). It is recommended to use 
- *       vbluez_profile_new() for allocation. You can also use 
+ *       vbluez_profile_new() or vbluez_profile_make(...)  for allocation. You can also use 
  *       vbluez_macaddress_from_string() to set `macaddress_t`:
- * @code{.c}
- * vbluez_profile *profile;
- * vbluez_profile_new(&profile);
- * vbluez_macaddress_from_string("B6:13:21:54:4F:F6", profile->macaddress);
- * @endcode
  *
  * @note Calls vbluez_profile_validate() before adding the profile.
  *

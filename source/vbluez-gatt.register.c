@@ -1,3 +1,8 @@
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
+
 #include "vbluez-gatt.register.h"
 
 const sd_bus_vtable vbluez_gatt_service_vtable[] = {

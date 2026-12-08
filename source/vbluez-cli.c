@@ -1,4 +1,7 @@
 /**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ *
  * Cli can be used to generate Locally Administered Address (LAA)
  */
 #include <stdio.h>

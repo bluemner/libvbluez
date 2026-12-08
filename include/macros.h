@@ -1,3 +1,7 @@
+/**
+ * SPDX-License-Identifier: BSD-3-Clause
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
 #ifndef __LIB_VBLUEZ_MACROS_H__
 #define __LIB_VBLUEZ_MACROS_H__
 

@@ -1,3 +1,8 @@
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
+
 #include "macros.h"
 #include "vbluez-gatt.h"
 #include "vbluez-core.h"
@@ -413,7 +418,6 @@ int vbluez_profile_set(
 {
     CHECK_CALL(fstrdup(&profile->name, name));
     CHECK_CALL(fstrdup(&profile->alias, alias));
-    CHECK_CALL(fstrdup(&profile->name, name));
     CHECK_CALL(vbluez_macaddress_from_string(macaddress, profile->macaddress));
     profile->use_local_macaddress = use_local_macaddress;
     return 0;
@@ -429,12 +433,19 @@ vbluez_profile *vbluez_profile_make(
         return nullptr;
     return TAKE_PTR(profile);
 }
-
+void vbluez_profile_clear(vbluez_profile *profile){
+    if (!profile)
+        return;
+    profile->name = free_nullptr(profile->name);
+    profile->alias = free_nullptr(profile->alias);
+  
+}
 vbluez_profile *vbluez_profile_free(vbluez_profile *profile)
 {
     log_debug("🔴 Delete Config\n");
     if (!profile)
         return nullptr;
+    vbluez_profile_clear(profile);
     vbluez_gatt_application_free(profile->application);
     vbluez_service_info_free(profile->service_info);
     vbluez_dbus_advertisement_free(profile->advertisement);

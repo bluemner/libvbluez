@@ -1,13 +1,42 @@
+/**
+ * SPDX-License-Identifier: LGPL-2.1-only
+ * Copyright (c) 2026 Brandon Bluemner <dev@brandonbluemner.com>
+ */
 #ifndef __LIB_V_BLUEZ_GATT_EVENTS_DLL_H__
 #define __LIB_V_BLUEZ_GATT_EVENTS_DLL_H__
 
 #include <systemd/sd-bus.h>
 #include "vbluez-gatt.h"
 
+/**
+ * Emit when notify is using legacy advertisement
+ * @param[in] info to send out notify value change
+ */
 int vbluez_emit(vbluez_gatt_dbus_info_t *info);
-int vbluez_emit_on_change_delta(vbluez_gatt_dbus_info_t *info);
+
+/**
+ * Emit when notify is using legacy advertisement 
+ * Will only emit if the value changed
+ * @param[in] info to send out notify value change
+ */
 int vbluez_emit_on_change(vbluez_gatt_dbus_info_t *info);
 
+/**
+ * Emit when notify is using legacy advertisement
+ * Will only emit if the value changed and time delta is reached
+ * @param[in] info to send out notify value change
+ */
+int vbluez_emit_on_change_delta(vbluez_gatt_dbus_info_t *info);
+
+
+/**
+ * Can be used with both legacy and with bluez fd
+ * 
+ * If legacy is false will write info->data into the notify_fd buffer;
+ * If legacy is true will call vbluez_emit_on_change(...)
+ * 
+ * @param[in,out] info dbus info object to send out.
+ */
 int vbluez_notify_send(vbluez_gatt_dbus_info_t *info);
 
 void vbluez_cleanup_sockets(vbluez_gatt_dbus_info_t *info);
