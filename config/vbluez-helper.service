@@ -1,0 +1,15 @@
+# /etc/systemd/system/vbluez-helper.service
+[Unit]
+Description=vbluez Bluetooth Adapter Manager
+After=bluetooth.service
+
+[Service]
+Type=dbus
+BusName=com.vbluez.AdapterManager
+ExecStart=/home/deck/.local/libexec/vbluez-helper
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+
+[Install]
+Alias=dbus-com.vbluez.AdapterManager.service
