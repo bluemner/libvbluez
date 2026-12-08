@@ -2,9 +2,8 @@
 #define __LIB_V_BLUEZ_COMMANDS_H__
 
 #include <stdbool.h>
-#include <bluetooth/bluetooth.h>
-#include <bluetooth/hci.h>
-#include <bluetooth/hci_lib.h>
+#include <stdint.h>
+
 
 
 // btmgmt -i hci0 power off
@@ -12,9 +11,10 @@
 // btmgmt -i hci0 power on
 
 #ifndef MAC_ADDRESS_SIZE
-#define MAC_ADDRESS_SIZE 18
+// 17 chars for "XX:XX:XX:XX:XX:XX" + 1 for '\0'
+#define MAC_ADDRESS_SIZE 18 
 #endif
-typedef char macaddress_t[MAC_ADDRESS_SIZE]; // macaddress in format XX:XX:XX:XX:XX:XX
+typedef char macaddress_t[MAC_ADDRESS_SIZE]; // macaddress in format XX:XX:XX:XX:XX:XX + 1 for '\0'
 
 #ifndef MAC_ADDRESS_64_SIZE
 // macaddress in format XX:XX:XX:FF:FE:XX:XX:XX
@@ -25,6 +25,8 @@ typedef char macaddress_t[MAC_ADDRESS_SIZE]; // macaddress in format XX:XX:XX:XX
 #define MAC_T_SIZE 6
 #endif
 
+#define VBLUEZ_RUNTIME_DIR "/run/vbluez"
+#define VBLUEZ_STATIC_DIR  "/var/lib/vbluez"
 typedef uint8_t mac_t[MAC_T_SIZE]; // Array of mac in Little Endian format
 
 
@@ -122,11 +124,18 @@ int vbluez_power_on(const char *interface);
  * Change the macaddress on vbluez
  * 
  * 
- * @param[in] interface name of bluetooth interface to change macaddress
+ * @param[in] device_id device id of interface to change
  * @param[in] macaddress that the interface will be change to
  */
-int vbluez_change_macaddress(const char *interface, const macaddress_t macaddress);
+int vbluez_change_macaddress(const int device_id, const macaddress_t macaddress);
 
+/**
+ * Sends 00:00:00:00:00:00 / BDADDR_ANY to interface which will
+ * force kernal to rest to address in EPROM.
+ * 
+ * @param[in] device_id device id of interface to change macaddress
+ */
+int vbluez_reset_macaddress(const int device_id);
 
 /** 
  * Get System current MAC Address
@@ -142,10 +151,36 @@ int vbluez_current_macaddress(macaddress_t macaddress);
 
 
 /**
+ * Converts and validates a C-string into a macaddress_t buffer.
+ * Supports "XX:XX:XX:XX:XX:XX" or "XX-XX-XX-XX-XX-XX" formats.
+ *
+ * @param[in]  mac        Null-terminated C-string containing the MAC address.
+ * @param[out] macaddress Destination macaddress_t buffer (18 bytes).
+ * @return 0 on success, negative errno on failure (-EINVAL).
+ */
+int vbluez_macaddress_from_string(const char *mac, macaddress_t macaddress);
+
+/**
  * Save current macaddress to file
  * @param[in] macaddress to save to file
  * @param[in] filename name or path of file to save macaddress into
  */
 void vbluez_save_address(const macaddress_t macaddress, const char* filename);
 
+/**
+ * Sets the bib folder defaults to VBLUEZ_RUNTIME_DIR
+ * if not set
+ * 
+ * Immutable Distros
+ * /var/lib/<app>/
+ * 
+ * Normal distros
+ * /opt/<app>/
+ * 
+ * @param[in] folder path to save bins in. 
+ * 
+ */
+void vbluez_set_bin_folder(const char *folder);
+int vbluez_backup_all_original_macs(void);
+void vbluez_restore_all_original_macs(void);
 #endif

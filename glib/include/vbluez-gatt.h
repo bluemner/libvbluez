@@ -43,7 +43,7 @@ typedef struct service_info
 
     plug_and_play_id_t *pnp;
 
-} service_info_t;
+} vbluez_service_info_t;
 
 typedef struct bluez_gatt_dbus_info
 {
@@ -58,7 +58,7 @@ typedef struct bluez_gatt_dbus_info
 
     const uint8_t *data;
     const size_t *data_size;
-    const service_info_t *service;
+    const vbluez_service_info_t *service;
     callable on_method; // method for bluez_interface
     callable_data on_method_data;
 

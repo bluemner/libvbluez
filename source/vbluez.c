@@ -1,214 +1,251 @@
+#include <stdlib.h>
+#include <stdio.h>
 #include "vbluez.h"
+#include "vbluez-advertisement.h"
+#include "vbluez-gatt.register.h"
+#include "vbluez-gatt.events.h"
+#include "service/vbluez-dbus-client.h"
 
-static bool is_valid_dbus_path(const char *path)
+int vbluez_new(vbluez_t **ret)
 {
-    return path != NULL && path[0] == '/' && path[1] != '\0';
+    vbluez_t *ptr = calloc(1, sizeof(vbluez_t));
+    if (!ptr)
+        return -ENOMEM;
+    ptr->active_profile = -1;
+    ptr->profiles_count = 0;
+    *ret = ptr;
+    return 0; 
 }
 
-/* Verifies that child_path strictly lives under parent_path (e.g. "/app/svc0" under "/app") */
-static bool is_direct_child_path(const char *parent_path, const char *child_path)
-{
-    if (!is_valid_dbus_path(parent_path) || !is_valid_dbus_path(child_path)) {
-        return false;
+void vbluez_deactivate_profile(vbluez_t *vbluez){
+    if(!vbluez || vbluez->active_profile < 0) return;
+    vbluez_profile* profile = vbluez->profiles[vbluez->active_profile];
+    vbluez_profile_unregister(profile);
+    vbluez->active_profile = -1;
+    if(profile->use_local_macaddress){
+        vbluez_dbus_reset_macaddress(profile->internal.bus, profile->advertisement->adapter);
+       
     }
-    size_t parent_len = strlen(parent_path);
-    if (strncmp(parent_path, child_path, parent_len) != 0) {
-        return false;
-    }
-    if (child_path[parent_len] != '/' || child_path[parent_len + 1] == '\0') {
-        return false;
-    }
-    /* Ensure there are no extra nested slashes (matches split_bluez_path expectations) */
-    return strchr(child_path + parent_len + 1, '/') == NULL;
 }
 
-int vbluez_validate(const vbluez_t *vbluez)
+int8_t vbluez_activate_profile(vbluez_t *vbluez, int8_t index)
 {
-    if (!vbluez) {
-        log_error("🚨 Validation failed: vbluez context is NULL\n");
+    if (!vbluez || index < 0 || index >= vbluez->profiles_count)
+    {
         return -EINVAL;
     }
-
-    /* 1. Validate BLE Advertisement fields */
-    if (!is_valid_dbus_path(vbluez->advertisement.adapter)) {
-        log_error("🚨 Validation failed: invalid advertisement.adapter path\n");
-        return -EINVAL;
+    /* If called before vbluez_init(), just record which profile should start active */
+    if (!vbluez->internal.bus)
+    {
+        vbluez->active_profile = index;
+        return 0;
     }
-    if (!is_valid_dbus_path(vbluez->advertisement.path)) {
-        log_error("🚨 Validation failed: invalid advertisement.path\n");
-        return -EINVAL;
+    if (vbluez->active_profile == index &&
+        vbluez->profiles[index]->internal.is_registered)
+    {
+        return 0;
     }
-    if (!vbluez->advertisement.type || vbluez->advertisement.type[0] == '\0') {
-        log_error("🚨 Validation failed: advertisement.type is required (e.g. \"peripheral\")\n");
-        return -EINVAL;
-    }
-
-    /* 2. Validate GATT Application root */
-    const vbluez_gatt_application *app = vbluez->config.application;
-    if (!app || !app->info) {
-        log_error("🚨 Validation failed: config.application or application->info is NULL\n");
-        return -EINVAL;
-    }
-    if (!is_valid_dbus_path(app->info->path)) {
-        log_error("🚨 Validation failed: invalid GATT application path\n");
-        return -EINVAL;
-    }
-    if (vbluez->advertisement.application_path &&
-        strcmp(vbluez->advertisement.application_path, app->info->path) != 0) {
-        log_error("🚨 Validation failed: advertisement.application_path (%s) != application->info->path (%s)\n",
-                  vbluez->advertisement.application_path, app->info->path);
-        return -EINVAL;
-    }
-    if (!app->info->bluez_interface) {
-        log_error("🚨 Validation failed: application->info->bluez_interface is NULL\n");
-        return -EINVAL;
-    }
-    if (app->services_size > 0 && !app->services) {
-        log_error("🚨 Validation failed: application->services is NULL with services_size > 0\n");
-        return -EINVAL;
-    }
-
-    /* 3. Validate Services -> Characteristics -> Descriptors hierarchy */
-    for (size_t i = 0; i < app->services_size; i++) {
-        const vbluez_gatt_service *svc = app->services[i];
-        if (!svc || !svc->info) {
-            log_error("🚨 Validation failed: service[%zu] or its info is NULL\n", i);
-            return -EINVAL;
-        }
-        if (!is_direct_child_path(app->info->path, svc->info->path)) {
-            log_error("🚨 Validation failed: service[%zu] path (%s) must be a direct child of %s\n",
-                      i, svc->info->path ? svc->info->path : "NULL", app->info->path);
-            return -EINVAL;
-        }
-        if (!svc->info->uuid || !svc->info->bluez_interface || !svc->info->vtable) {
-            log_error("🚨 Validation failed: service[%zu] (%s) missing uuid, bluez_interface, or vtable\n",
-                      i, svc->info->path);
-            return -EINVAL;
-        }
-        if (svc->characteristics_size > 0 && !svc->characteristics) {
-            log_error("🚨 Validation failed: service[%zu]->characteristics is NULL\n", i);
-            return -EINVAL;
-        }
-
-        for (size_t j = 0; j < svc->characteristics_size; j++) {
-            const vbluez_gatt_characteristic *ch = svc->characteristics[j];
-            if (!ch || !ch->info) {
-                log_error("🚨 Validation failed: service[%zu].char[%zu] or its info is NULL\n", i, j);
-                return -EINVAL;
-            }
-            if (!is_direct_child_path(svc->info->path, ch->info->path)) {
-                log_error("🚨 Validation failed: char[%zu] path (%s) must be a direct child of %s\n",
-                          j, ch->info->path ? ch->info->path : "NULL", svc->info->path);
-                return -EINVAL;
-            }
-            if (!ch->info->uuid || !ch->info->bluez_interface || !ch->info->vtable) {
-                log_error("🚨 Validation failed: char[%zu] (%s) missing uuid, bluez_interface, or vtable\n",
-                          j, ch->info->path);
-                return -EINVAL;
-            }
-            if (!ch->info->flags || !ch->info->flags[0]) {
-                log_error("🚨 Validation failed: char[%zu] (%s) must define at least one flag\n",
-                          j, ch->info->path);
-                return -EINVAL;
-            }
-            if (ch->info->data_size > 0 && !ch->info->data) {
-                log_error("🚨 Validation failed: char[%zu] (%s) has data_size > 0 but data is NULL\n",
-                          j, ch->info->path);
-                return -EINVAL;
-            }
-            if (ch->descriptors_size > 0 && !ch->descriptors) {
-                log_error("🚨 Validation failed: char[%zu]->descriptors is NULL\n", j);
-                return -EINVAL;
-            }
-
-            for (size_t k = 0; k < ch->descriptors_size; k++) {
-                const vbluez_gatt_descriptor *desc = ch->descriptors[k];
-                if (!desc || !desc->info) {
-                    log_error("🚨 Validation failed: char[%zu].desc[%zu] or its info is NULL\n", j, k);
-                    return -EINVAL;
-                }
-                if (!is_direct_child_path(ch->info->path, desc->info->path)) {
-                    log_error("🚨 Validation failed: desc[%zu] path (%s) must be a direct child of %s\n",
-                              k, desc->info->path ? desc->info->path : "NULL", ch->info->path);
-                    return -EINVAL;
-                }
-                if (!desc->info->uuid || !desc->info->bluez_interface || !desc->info->vtable) {
-                    log_error("🚨 Validation failed: desc[%zu] (%s) missing uuid, bluez_interface, or vtable\n",
-                              k, desc->info->path);
-                    return -EINVAL;
-                }
-            }
+    vbluez_deactivate_profile(vbluez);
+    vbluez_profile* profile = vbluez->profiles[index];
+    if(profile->use_local_macaddress){
+        vbluez_dbus_set_macaddress(profile->internal.bus, profile->advertisement->adapter, profile->macaddress);
+        int wait_r = vbluez_wait_adapter_ready(profile->internal.bus, profile->advertisement->adapter, 3000);
+        if (wait_r < 0) {
+            log_info("Adapter %s not ready after MAC change: %s",
+                     profile->advertisement->adapter, strerror(-wait_r));
         }
     }
-
+    int r = vbluez_profile_register(profile);
+    if (r < 0)
+    {
+        return r;
+    }
+    vbluez->active_profile = index;
     return 0;
 }
-
-
-vbluez_t* vbluez_new(){
-    _cleanup_vbluez_ vbluez_t* ptr = calloc(1, sizeof(vbluez_t));
-    return TAKE_PTR(ptr);
-}
-
 
 int vbluez_init(vbluez_t *vbluez)
 {
     int r;
-    r = vbluez_validate(vbluez);
-    if (r < 0) {
-        return r;
+    if (!vbluez)
+        return -EINVAL;
+    if (vbluez->profiles_count == 0)
+    {
+        log_error("🚨 Cannot initialize vbluez: no profiles added\n");
+        return -EINVAL;
     }
 
-    r = sd_bus_default_system(&vbluez->internal.bus);
+    if (!vbluez->internal.bus)
+    {
+        r = sd_bus_default_system(&vbluez->internal.bus);
+        if (r < 0)
+        {
+            log_error("🚨 Failed to connect to System D-Bus: %s\n", strerror(-r));
+            return r;
+        }
+    }
+    /* Default to profile 0 if the caller hasn't selected an initial index */
+    int target = (vbluez->active_profile >= 0) ? vbluez->active_profile : 0;
+  
+
+    for(int i=0; i < vbluez->profiles_count; i++){
+        vbluez_profile * profile = vbluez->profiles[i];
+        profile->internal.bus = vbluez->internal.bus;
+        profile->advertisement->internal.bus = vbluez->internal.bus;
+    }
+
+    vbluez->active_profile = -1;
+    r = vbluez_activate_profile(vbluez, target);
     if (r < 0)
     {
-        fprintf(stderr, "🚨 Failed to connect to System D-Bus: %s\n", strerror(-r));
+        vbluez_destroy(vbluez);
         return r;
     }
+    return 0;
+    
+//     vbluez_register_services(&vbluez->config);
+//     r = vbluez_register_advertisement_object(&vbluez->advertisement);
+//     if (r < 0)
+//     {
+//         goto fail_vbluez_start;
+//     }
 
-    vbluez->config.internal.bus = vbluez->internal.bus;
-    vbluez->advertisement.internal.bus = vbluez->internal.bus;    
-    vbluez->config.adapter_path = vbluez->advertisement.adapter;
+//     // r = vbluez_register_gatt_application(&vbluez->config);
+//     // if (r < 0) {  goto fail_vbluez_start; }
+//     // r = vbluez_register_advertisement(&vbluez->advertisement);
+//     // if (r < 0) {  goto fail_vbluez_start; }
 
-    vbluez_register_services(&vbluez->config);
-    r = vbluez_register_advertisement_object(&vbluez->advertisement);
-    if (r < 0) {  goto fail_vbluez_start; }
+//     r = vbluez_register_gatt_application_async(&vbluez->config, &vbluez->advertisement);
+//     if (r <= 0)
+//     {
+//         goto fail_vbluez_start;
+//     }
 
-    // r = vbluez_register_gatt_application(&vbluez->config);
-    // if (r < 0) {  goto fail_vbluez_start; }
-    // r = vbluez_register_advertisement(&vbluez->advertisement);
-    // if (r < 0) {  goto fail_vbluez_start; }
+//     return 0;
 
-    r = vbluez_register_gatt_application_async(&vbluez->config, &vbluez->advertisement);
-    if (r <= 0) { goto fail_vbluez_start; }
+// fail_vbluez_start:
+//     vbluez_unregister_gatt_application(&vbluez->config);
+//     vbluez_unregister(&vbluez->config);
+//     vbluez_unregister_advertisement_object(&vbluez->advertisement);
+//     return r;
+}
 
+int8_t vbluez_add_profile(vbluez_t *vbluez, vbluez_profile *profile)
+{
+    if (!vbluez || !profile)
+        return -EINVAL;
 
-    return 0; 
+    int r = vbluez_profile_validate(profile);
+    if (r < 0)
+        return r;
 
-fail_vbluez_start:
-    vbluez_unregister_gatt_application(&vbluez->config);
-    vbluez_unregister(&vbluez->config);
-    vbluez_unregister_advertisement_object(&vbluez->advertisement);
-    return r;
+    vbluez_profile **grown = realloc(
+        vbluez->profiles,
+        (vbluez->profiles_count + 1) * sizeof(vbluez_profile *));
+    if (!grown)
+        return -ENOMEM;
+
+    vbluez->profiles = grown;
+    vbluez->profiles[vbluez->profiles_count] = profile;
+    int8_t new_index = (int8_t)vbluez->profiles_count;
+    vbluez->profiles_count++;
+    log_debug("🟢 Added Profile[%d]: %s %s\n", new_index, profile->name, profile->macaddress);
+    return new_index;
+}
+
+int8_t vbluez_activate_profile_by_name(vbluez_t *vbluez, const char *name)
+{
+    if (!vbluez || !name)
+        return -EINVAL;
+    for (int8_t i = 0; i < vbluez->profiles_count; i++)
+    {
+        if (vbluez->profiles[i]->name &&
+            strcmp(vbluez->profiles[i]->name, name) == 0)
+        {
+            return vbluez_activate_profile(vbluez, i);
+        }
+    }
+    log_error("🚨 Profile not found: %s\n", name);
+    return -ENOENT;
+}
+
+vbluez_profile *vbluez_get_active_profile(const vbluez_t *vbluez)
+{
+    if (!vbluez || vbluez->active_profile < 0 ||
+        vbluez->active_profile >= vbluez->profiles_count)
+    {
+        return nullptr;
+    }
+    return vbluez->profiles[vbluez->active_profile];
+}
+
+int vbluez_get_active_notify_fd(const vbluez_t *vbluez)
+{
+    vbluez_profile *profile = vbluez_get_active_profile(vbluez);
+    if (!profile || !profile->application)
+        return -ENOTCONN;
+
+    vbluez_gatt_application *app = profile->application;
+    for (size_t s = 0; s < app->services_size; s++)
+    {
+        vbluez_gatt_service *svc = app->services[s];
+        if (!svc) continue;
+
+        for (size_t c = 0; c < svc->characteristics_size; c++)
+        {
+            vbluez_gatt_characteristic *chr = svc->characteristics[c];
+            int fd = vbluez_get_notify_fd(chr ? chr->info : NULL);
+            if (fd >= 0)
+                return fd;
+        }
+    }
+
+    return -ENOTCONN;
+}
+
+int vbluez_get_active_write_fd(const vbluez_t *vbluez)
+{
+    vbluez_profile *profile = vbluez_get_active_profile(vbluez);
+    if (!profile || !profile->application)
+        return -ENOTCONN;
+
+    vbluez_gatt_application *app = profile->application;
+    for (size_t s = 0; s < app->services_size; s++)
+    {
+        vbluez_gatt_service *svc = app->services[s];
+        if (!svc) continue;
+
+        for (size_t c = 0; c < svc->characteristics_size; c++)
+        {
+            vbluez_gatt_characteristic *chr = svc->characteristics[c];
+            int fd = vbluez_get_write_fd(chr ? chr->info : NULL);
+            if (fd >= 0)
+                return fd;
+        }
+    }
+
+    return -ENOTCONN;
 }
 
 void vbluez_destroy(vbluez_t *vbluez)
 {
-    vbluez_unregister_advertisement(&vbluez->advertisement);
-    vbluez_unregister_advertisement_object(&vbluez->advertisement);
-    vbluez_unregister_gatt_application(&vbluez->config);
-    vbluez_unregister_services(&vbluez->config);
-    
-    if (!vbluez->internal.bus) return;
+    if(!vbluez) return;
+    vbluez_deactivate_profile(vbluez);
+    if (!vbluez->internal.bus)
+        return;
     sd_bus_close(vbluez->internal.bus);
     vbluez->internal.bus = sd_bus_unref(vbluez->internal.bus);
 }
 
 void vbluez_free(vbluez_t *vbluez)
 {
-    if(!vbluez) return;
+    if (!vbluez)
+        return;
     vbluez_destroy(vbluez);
-    //vbluez_gatt_free(&vbluez->config);
-    vbluez_gatt_application_free(vbluez->config.application);
-    if(vbluez) free(vbluez);
+    for (int8_t i =0; i < vbluez->profiles_count; i++)
+    {
+        vbluez_profile_free(vbluez->profiles[i]);
+    }
+    free(vbluez->profiles);
+    free(vbluez);
 }

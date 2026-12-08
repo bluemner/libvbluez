@@ -21,7 +21,7 @@ static void test_parse_bluetooth_id(void)
     assert(vbluez_parse_bluetooth_id("hci0a") == -4);
     assert(vbluez_parse_bluetooth_id("hci0 ") == -4);
 
-    printf("[PASS] test_parse_bluetooth_id\n");
+    log_info("[PASS] test_parse_bluetooth_id\n");
 }
 
 static void test_is_valid_macaddress(void)
@@ -40,7 +40,7 @@ static void test_is_valid_macaddress(void)
     assert(vbluez_is_valid_macaddress("02.11.22.33.44.55") == false);     /* Unsupported delimiter */
     assert(vbluez_is_valid_macaddress("02:11:22:33:44:ZZ") == false);     /* Non-hex char */
 
-    printf("[PASS] test_is_valid_macaddress\n");
+    log_info("[PASS] test_is_valid_macaddress\n");
 }
 
 static void test_laa_generation_and_validation(void)
@@ -64,7 +64,7 @@ static void test_laa_generation_and_validation(void)
     mac_t local_unicast = {0x06, 0x11, 0x22, 0x33, 0x44, 0x55};
     assert(vbluez_macaddress_valid_locally_administered_address(local_unicast) == true);
 
-    printf("[PASS] test_laa_generation_and_validation\n");
+    log_info("[PASS] test_laa_generation_and_validation\n");
 }
 
 static void test_mac_string_roundtrip(void)
@@ -81,7 +81,7 @@ static void test_mac_string_roundtrip(void)
     assert(vbluez_generate_macaddress(raw_mac, output_str) == 0);
     assert(strcmp(input_str, output_str) == 0);
 
-    printf("[PASS] test_mac_string_roundtrip\n");
+    log_info("[PASS] test_mac_string_roundtrip\n");
 }
 
 int main(void)
@@ -90,6 +90,6 @@ int main(void)
     test_is_valid_macaddress();
     test_laa_generation_and_validation();
     test_mac_string_roundtrip();
-    printf("All command unit tests passed!\n");
+    log_info("All command unit tests passed!\n");
     return 0;
 }

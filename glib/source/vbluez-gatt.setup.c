@@ -255,8 +255,8 @@ bluez_gatt_characteristic *new_bluez_gatt_characteristic(bluez_gatt_dbus_info *i
 
 bluez_gatt_service *new_service_hid(const char *path, const hid_device_t *device,const hid_device_t *last_device, GDBusConnection *connection);
 bluez_gatt_service *new_service_battery(const char *path, BatteryReport_t *battery, BatteryReport_t *last_battery, GDBusConnection *connection);
-bluez_gatt_service *new_service_info(const char *path, const service_info_t *service_info);
-bluez_gatt_application *new_application(const char *path, const hid_device_t *device,const hid_device_t *last_device, const service_info_t *service_info, GDBusConnection *connection);
+bluez_gatt_service *new_service_info(const char *path, const vbluez_service_info_t *service_info);
+bluez_gatt_application *new_application(const char *path, const hid_device_t *device,const hid_device_t *last_device, const vbluez_service_info_t *service_info, GDBusConnection *connection);
 
 void delete_info(bluez_gatt_dbus_info *info);
 void delete_hid_report(bluez_gatt_notify_info *report);
@@ -676,7 +676,7 @@ bluez_gatt_service *new_service_battery(const char *path, BatteryReport_t *batte
     return service;
 }
 
-bluez_gatt_service *new_service_info(const char *path, const service_info_t *service_info)
+bluez_gatt_service *new_service_info(const char *path, const vbluez_service_info_t *service_info)
 {
 
     bluez_gatt_service *service = g_new0(bluez_gatt_service, 1);
@@ -735,7 +735,7 @@ bluez_gatt_service *new_service_info(const char *path, const service_info_t *ser
     return service;
 }
 
-bluez_gatt_application *new_application(const char *path, const hid_device_t *device, const hid_device_t *last_device, const service_info_t *service_info, GDBusConnection *connection)
+bluez_gatt_application *new_application(const char *path, const hid_device_t *device, const hid_device_t *last_device, const vbluez_service_info_t *service_info, GDBusConnection *connection)
 {
     bluez_gatt_application *application = g_new0(bluez_gatt_application, 1);
 
@@ -759,7 +759,7 @@ bluez_gatt_application *new_application(const char *path, const hid_device_t *de
     return application;
 }
 
-void init_config(bluez_gatt *config, const char *path, const hid_device_t *device, const hid_device_t *last_device, const service_info_t *service_info, GDBusConnection *connection)
+void init_config(bluez_gatt *config, const char *path, const hid_device_t *device, const hid_device_t *last_device, const vbluez_service_info_t *service_info, GDBusConnection *connection)
 {
     g_debug("⚪ Init config\n");
     config->connection =  connection;

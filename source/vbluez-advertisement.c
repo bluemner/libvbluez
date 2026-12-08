@@ -2,7 +2,8 @@
 #include "macros.h"
 #include "vbluez-core.h"
 #include "vbluez-advertisement.h"
-
+#include <assert.h>
+#include <string.h>
 
 const sd_bus_vtable vbluez_advertisement_vtable[] = {
     SD_BUS_VTABLE_START(0),
@@ -16,12 +17,79 @@ const sd_bus_vtable vbluez_advertisement_vtable[] = {
     SD_BUS_METHOD("Release", "", "", vbluez_handle_advertisement_release, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_VTABLE_END};
 
+int vbluez_dbus_advertisement_new(vbluez_dbus_advertisement **ret)
+{
+    _cleanup_vbluez_dbus_advertisement_ vbluez_dbus_advertisement *advertisement;
+    assert(ret);
+    advertisement = calloc(1, sizeof(vbluez_dbus_advertisement));
+    if (!advertisement)
+        return -ENOMEM;
+    *ret = TAKE_PTR(advertisement);
+    return 0;
+}
+
+int vbluez_dbus_advertisement_set(
+    vbluez_dbus_advertisement *advertisement,
+    sd_bus_vtable *vtable, char **service_uuids, char **includes,
+    const char *path, const char *adapter,
+    const char *type, const char *local_name, uint16_t appearance, bool discoverable)
+{
+    if (!advertisement)
+        return -EINVAL;
+    CHECK_CALL(fstrdup(&advertisement->path, path));
+    CHECK_CALL(fstrdup(&advertisement->adapter, adapter));
+    CHECK_CALL(fstrdup(&advertisement->type, type));
+    CHECK_CALL(fstrdup(&advertisement->local_name, local_name));
+
+    advertisement->vtable = vtable;
+    advertisement->service_uuids = service_uuids;
+    advertisement->includes = includes;
+    advertisement->appearance = appearance;
+    advertisement->discoverable = discoverable;
+
+    return 0;
+}
+
+vbluez_dbus_advertisement *vbluez_dbus_advertisement_make(
+    sd_bus_vtable *vtable, char **service_uuids, char **includes,
+    const char *path, const char *adapter,
+    const char *type, const char *local_name, uint16_t appearance, bool discoverable)
+{
+    _cleanup_vbluez_dbus_advertisement_ vbluez_dbus_advertisement *advertisement = nullptr;
+    if (vbluez_dbus_advertisement_new(&advertisement) < 0)
+        return nullptr;
+
+    if (vbluez_dbus_advertisement_set(advertisement, vtable, service_uuids, includes,
+                                      path, adapter, type,
+                                      local_name, appearance, discoverable) < 0)
+        return nullptr;
+    return TAKE_PTR(advertisement);
+}
+
+void vbluez_dbus_advertisement_clear(vbluez_dbus_advertisement *advertisement)
+{
+    if (!advertisement)
+        return;
+
+    advertisement->path = free_nullptr(advertisement->path);
+    advertisement->adapter = free_nullptr(advertisement->adapter);
+    advertisement->type = free_nullptr(advertisement->type);
+    advertisement->local_name = free_nullptr(advertisement->local_name);
+}
+vbluez_dbus_advertisement *vbluez_dbus_advertisement_free(vbluez_dbus_advertisement *advertisement)
+{
+    vbluez_dbus_advertisement_clear(advertisement);
+    free(advertisement);
+    return nullptr;
+}
+
 int vbluez_handle_advertisement_release(sd_bus_message *m, void *userdata, sd_bus_error *ret_error)
 {
+    (void)ret_error;
     vbluez_dbus_advertisement *advertisement = (vbluez_dbus_advertisement *)userdata;
 
-    log_info("ℹ️ BlueZ released advertisement [%s]\n",
-             advertisement && advertisement->path ? advertisement->path : "unknown");
+    log_debug("ℹ️ BlueZ released advertisement [%s]\n",
+              advertisement && advertisement->path ? advertisement->path : "unknown");
 
     // Do NOT call sd_bus_slot_unref() inside the vtable callback itself;
     // vbluez_unregister_advertisement_object() handles slot cleanup safely.
@@ -37,9 +105,11 @@ int vbluez_property_get_handler(
     void *userdata,
     sd_bus_error *error)
 {
-    log_info("⚪ Get [%s][%s][%s]...\n", path, interface, property);
+    (void)bus;
+    log_debug("⚪ Get [%s][%s][%s]\n", path, interface, property);
     vbluez_dbus_advertisement *data = (vbluez_dbus_advertisement *)userdata;
-    if(property  == nullptr){
+    if (property == nullptr)
+    {
         return sd_bus_message_append_array(reply, 'y', nullptr, 0);
     }
     // We can construct a temporary message container to inspect or match properties
@@ -90,53 +160,50 @@ int vbluez_property_set_handler(
     const char *property,
     sd_bus_message *value,
     void *userdata,
-    sd_bus_error *error)
+    sd_bus_error *ret_error)
 {
-    log_info("⚪ Set [%s][%s]\n", path, interface);
+    (void)bus;
+    (void)ret_error;
+    (void)value;
+    (void)userdata;
+    log_debug("⚪ Set [%s][%s][%s]\n", path, interface, property);
     return 0;
 }
 
-int vbluez_register_advertisement(vbluez_dbus_advertisement *advertisement){
-    sd_bus_error error = SD_BUS_ERROR_NULL;
-    sd_bus_message *m = nullptr;
+int vbluez_register_advertisement(vbluez_dbus_advertisement *advertisement)
+{
+    _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
+    _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = nullptr;
     int r;
-    r = sd_bus_message_new_method_call(
+    CHECK_CALL(sd_bus_message_new_method_call(
         advertisement->internal.bus,
         &m,
         ORG_BLUEZ,                          // Service destination ("org.vbluez")
         advertisement->adapter,             // Adapter path (e.g., "/org/vbluez/hci0")
         ORG_BLUEZ_LE_ADVERTISING_MANAGER_1, // Interface name
         "RegisterAdvertisement"             // Method name
-    );
-    if (r < 0) return r;
-    r = sd_bus_message_append(m, "o", advertisement->path);
-    if (r < 0) goto cleanup;
-    r = sd_bus_message_open_container(m, 'a', "{sv}");
-    if (r < 0) goto cleanup;
-    r = sd_bus_message_close_container(m);
-    if (r < 0) goto cleanup;
+        ));
+    CHECK_CALL(sd_bus_message_append(m, "o", advertisement->path));
+    CHECK_CALL(sd_bus_message_open_container(m, 'a', "{sv}"));
+    CHECK_CALL(sd_bus_message_close_container(m));
     r = sd_bus_call(advertisement->internal.bus, m, 0, &error, nullptr);
     if (r < 0)
     {
         log_error("🚨 BlueZ RegisterAdvertisement failed: %s\n",
-                error.message ? error.message : strerror(-r));
-
+                  error.message ? error.message : strerror(-r));
         sd_bus_slot_unref(advertisement->internal.slot);
         advertisement->internal.slot = nullptr;
-        sd_bus_error_free(&error);
-        goto cleanup;
     }
-
-    printf("🚀 BLE Advertisement successfully registered and broadcasting!\n");
-
-cleanup:
-    sd_bus_message_unref(m);
+    else
+    {
+        log_debug("🚀 BLE Advertisement successfully registered and broadcasting!\n");
+    }
     return r;
 }
 
-
 static int on_register_adv_finished(sd_bus_message *reply, void *userdata, sd_bus_error *ret_error)
 {
+    (void)ret_error;
     vbluez_dbus_advertisement *advertisement = (vbluez_dbus_advertisement *)userdata;
 
     if (sd_bus_message_is_method_error(reply, nullptr))
@@ -157,7 +224,6 @@ static int on_register_adv_finished(sd_bus_message *reply, void *userdata, sd_bu
     return 0;
 }
 
-
 int vbluez_register_advertisement_async(vbluez_dbus_advertisement *advertisement)
 {
     sd_bus_message *m = nullptr;
@@ -169,8 +235,7 @@ int vbluez_register_advertisement_async(vbluez_dbus_advertisement *advertisement
         ORG_BLUEZ,
         advertisement->adapter,
         ORG_BLUEZ_LE_ADVERTISING_MANAGER_1,
-        "RegisterAdvertisement"
-    );
+        "RegisterAdvertisement");
     if (r < 0)
         return r;
 
@@ -193,8 +258,7 @@ int vbluez_register_advertisement_async(vbluez_dbus_advertisement *advertisement
         m,
         on_register_adv_finished,
         advertisement,
-        0
-    );
+        0);
     if (r < 0)
     {
         log_error("🚨 Failed to send async RegisterAdvertisement: %s\n", strerror(-r));
@@ -205,8 +269,10 @@ cleanup:
     return r;
 }
 
-void vbluez_unregister_advertisement(vbluez_dbus_advertisement *advertisement){
-    if (advertisement == nullptr) return;
+void vbluez_unregister_advertisement(vbluez_dbus_advertisement *advertisement)
+{
+    if (advertisement == nullptr)
+        return;
     sd_bus_error error = SD_BUS_ERROR_NULL;
     int r;
     r = sd_bus_call_method(
@@ -232,7 +298,7 @@ int vbluez_register_advertisement_object(vbluez_dbus_advertisement *advertisemen
 {
     int r;
     const sd_bus_vtable *vtable = advertisement->vtable == nullptr ? vbluez_advertisement_vtable : advertisement->vtable;
-    log_info("🟣 Path %s %d\n", advertisement->path, advertisement->internal.bus == nullptr);
+    log_debug("🟣 Path %s %d\n", advertisement->path, advertisement->internal.bus == nullptr);
     r = sd_bus_add_object_vtable(
         advertisement->internal.bus,
         &advertisement->internal.slot,
@@ -247,15 +313,16 @@ int vbluez_register_advertisement_object(vbluez_dbus_advertisement *advertisemen
         log_error("🚨 Register Advertisement Object: %s\n", strerror(-r));
         return r;
     }
-    log_info("✅ Registered Advertisement object\n");
-   
+    log_debug("✅ Registered Advertisement object\n");
+
     return 0;
 }
 
 void vbluez_unregister_advertisement_object(vbluez_dbus_advertisement *advertisement)
 {
-    if ( advertisement == nullptr || advertisement->internal.slot == nullptr) return;
+    if (advertisement == nullptr || advertisement->internal.slot == nullptr)
+        return;
     sd_bus_slot_unref(advertisement->internal.slot);
-    log_info("✅ Successfully cleared LEAdvertisement\n");
+    log_debug("✅ Successfully cleared LEAdvertisement\n");
     advertisement->internal.slot = nullptr;
 }

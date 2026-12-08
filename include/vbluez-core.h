@@ -48,12 +48,15 @@
 #define GATT_CHAR_MANUFACTURER_NAME_UUID       "00002a29-0000-1000-8000-00805f9b34fb"
 #define GATT_CHAR_MODEL_NUMBER_UUID            "00002a24-0000-1000-8000-00805f9b34fb"
 #define GATT_CHAR_PNP_ID_UUID                  "00002a50-0000-1000-8000-00805f9b34fb"
-#define GATT_POWER_LEVEL                       "00002a19-0000-1000-8000-00805f9b34fb"
+
+#define GATT_POWER_LEVEL_UUID_U16              "00002a19"
+#define GATT_POWER_LEVEL_UUID                  "00002a19-0000-1000-8000-00805f9b34fb"
+
 
 // BLUEZ MTU
 #define V_BLUEZ_MTU_MAX_SIZE      23
 #define V_BLUEZ_MTU_MAX_DATA_SIZE 20
-#define V_BLUEZ_MTU_OVERHEAD      03
+#define V_BLUEZ_MTU_OVERHEAD       3
 
 //  PHYSICAL LE LINK PACKET (Over-The-Air Frame)
 // +-------------------+-------------------+---------------------------------------+
@@ -69,7 +72,8 @@
 //  Total Physical Air Payload = 20 Bytes
 
 #define V_BLUEZ_MIN(a, b) ((a) < (b) ? (a) : (b))
-#define V_BLUEZ_MTU_SIZE(STRUCT_PACKET_SIZE) V_BLUEZ_MIN(STRUCT_PACKET_SIZE + V_BLUEZ_MTU_OVERHEAD, V_BLUEZ_MTU_MAX_SIZE)
+#define V_BLUEZ_MTU_SIZE(STRUCT_PACKET_SIZE) \
+    V_BLUEZ_MIN(((STRUCT_PACKET_SIZE) + V_BLUEZ_MTU_OVERHEAD), V_BLUEZ_MTU_MAX_SIZE)
 
 #endif
 

@@ -1,24 +1,22 @@
 #ifndef __LIB_V_BLUEZ_ADVERTISEMENT_DLL_H__
 #define __LIB_V_BLUEZ_ADVERTISEMENT_DLL_H__
-#include <stdbool.h>
+
+#include "macros.h"
 #include <systemd/sd-bus.h>
+#include <stdbool.h>
 
 
 typedef struct vbluez_dbus_advertisement
 {
    
     sd_bus_vtable *vtable;
+    char **service_uuids; // Array of uuids ex: { GATT_SERVICE_HID_UUID_16, GATT_SERVICE_BATTERY_SERVICE_UUID_16, GATT_SERVICE_DEVICE_INFORMATION_UUID_16, NULL }
+    char **includes;      // ex {tx-power, NULL}
 
-    //Note arrays should have NULL at end
-    char **service_uuids; // Array of uuids ex: { GATT_SERVICE_HID_UUID_16, GATT_SERVICE_BATTERY_SERVICE_UUID_16, GATT_SERVICE_DEVICE_INFORMATION_UUID_16 }
-    char **includes; // ex {tx-power}
-
-    const char *application_path;      //application -> path  `/com/vbluez`
-    const char *path;    // advertisement->path  `/com/vbluez/avd0`
-    // Bluetooth adapter
-    const char *adapter; // adapter -> path (org/vbluez/hci0)
-    const char *type; // peripheral
-    const char *local_name;
+    char *path;              // advertisement -> path  `/com/vbluez/avd0`
+    char *adapter;           // bluetooth adapter -> path (/org/bluez/hci0)
+    char *type;              // bluetooth peripheral type
+    char *local_name;
 
     uint16_t appearance; // EX APPEARANCE_GAMEPAD
     bool discoverable;
@@ -29,8 +27,27 @@ typedef struct vbluez_dbus_advertisement
 
 } vbluez_dbus_advertisement;
 
-
 extern const sd_bus_vtable vbluez_advertisement_vtable[];
+
+int vbluez_dbus_advertisement_new(vbluez_dbus_advertisement **ret);
+int vbluez_dbus_advertisement_set(vbluez_dbus_advertisement *advertisement,
+                                  sd_bus_vtable *vtable, char **service_uuids, char **includes,
+                                  const char *path, const char *adapter,
+                                  const char *type, const char *local_name, uint16_t appearance,
+                                  bool discoverable);
+
+vbluez_dbus_advertisement *vbluez_dbus_advertisement_make(
+    sd_bus_vtable *vtable, char **service_uuids, char **includes,
+    const char *path, const char *adapter,
+    const char *type, const char *local_name,
+    uint16_t appearance, bool discoverable
+);
+
+void vbluez_dbus_advertisement_clear(vbluez_dbus_advertisement *advertisement);
+vbluez_dbus_advertisement* vbluez_dbus_advertisement_free(vbluez_dbus_advertisement *advertisement);
+
+DEFINE_FREE_P_FN(vbluez_dbus_advertisement, vbluez_dbus_advertisement_free)
+#define _cleanup_vbluez_dbus_advertisement_ _cleanup_(vbluez_dbus_advertisement_free_p)
 
 
 int vbluez_property_get_handler(

@@ -6,30 +6,25 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
 
 #include <sys/types.h>
 #include <sys/socket.h>
 
-#include "vbluez-core.h"
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdbool.h>
-#include <unistd.h>
 
 /**
  * Need to emit a property change
  */
-int vbluez_emit_property_change(vbluez_gatt_dbus_info *info, const char *property_name)
+int vbluez_emit_property_change(vbluez_gatt_dbus_info_t *info, const char *property_name)
 {
 
     if (!info || !info->internal.bus || !info->path || !info->bluez_interface || !property_name)
     {
-        return 1;
+        return -EINVAL;
     }
-
     return sd_bus_emit_properties_changed(
         info->internal.bus,
         info->path,
@@ -39,177 +34,132 @@ int vbluez_emit_property_change(vbluez_gatt_dbus_info *info, const char *propert
     );
 }
 
-void vbluez_emit(vbluez_gatt_dbus_info *info)
+int vbluez_emit(vbluez_gatt_dbus_info_t *info)
 {
-
+    if(!info->internal.notify_legacy) return -EPERM;
     int r = vbluez_emit_property_change(info, "Value");
     if (r < 0)
     {
         log_error("🚨 Emit %s Failed: %s\n", info->path, strerror(-r));
+        return r;
     }
-    else
-    {
-        log_info("✅ Successfully emitted signal: %s [%ld bytes]\n", info->path, info->data_size);
-    }
+    log_debug("✅ Successfully emitted signal: %s [%ld bytes]\n", info->path, info->data_size);
+    return 0;
 }
 
-static inline int vbluez_internal_update_last_sent_data(vbluez_gatt_dbus_info *info)
-{
-    if (!info->internal.last_sent_data)
-    {
-        info->internal.last_sent_data = malloc(info->data_size);
-    }
-    if (!info->internal.last_sent_data)
-    {
-        return -ENOMEM;
-    }
 
+static inline bool vbluez_last_sent_data_changed(vbluez_gatt_dbus_info_t *info){
+    return memcmp(info->data, info->internal.last_sent_data, info->data_size) != 0;
+}
+
+static int vbluez_internal_update_last_sent_data(vbluez_gatt_dbus_info_t *info)
+{
     memcpy(info->internal.last_sent_data, info->data, info->data_size);
     int64_t now = get_monotonic_time_us();
     info->internal.last_send_time = now;
     return 0;
 }
 
-void vbluez_emit_on_change(vbluez_gatt_dbus_info *info)
-{
-    if (memcmp(info->data, info->internal.last_sent_data, info->data_size) != 0)
+int vbluez_emit_on_change(vbluez_gatt_dbus_info_t *info)
+{   
+    int r =0;
+    if (vbluez_last_sent_data_changed(info))
     {
-        vbluez_emit(info);
-        vbluez_internal_update_last_sent_data(info);
+        r +=vbluez_emit(info);
+        r +=vbluez_internal_update_last_sent_data(info);
     }
+    return r;
 }
 
-void vbluez_emit_on_change_delta(vbluez_gatt_dbus_info *info)
+int vbluez_emit_on_change_delta(vbluez_gatt_dbus_info_t *info)
 {
-    bool changed = memcmp(info->data, info->internal.last_sent_data, info->data_size) != 0;
+    bool changed = vbluez_last_sent_data_changed(info);
     int64_t now = get_monotonic_time_us();
     int64_t delta = now - info->internal.last_send_time;
-
+    int r =0;
     if (changed && delta >= 1)
     {
-        vbluez_emit(info);
-        vbluez_internal_update_last_sent_data(info);
+        r+=vbluez_emit(info);
+        r+=vbluez_internal_update_last_sent_data(info);
     }
+    return r;
 }
 
-void cleanup_notify_socket(vbluez_gatt_dbus_info *info)
+void vbluez_cleanup_notify_socket(vbluez_gatt_dbus_info_t *info)
 {
     if (info == nullptr)
         return;
 
-    log_info("ℹ️ Cleaning up notification socket (FD: %d)...\n", info->internal.notify_fd);
-
-    if (info->internal.notify_fd >= 0)
-    {
-        if (close(info->internal.notify_fd) < 0)
-        {
-            log_error("⚠️ Error while closing notify_fd: %s\n", strerror(errno));
-        }
-        info->internal.notify_fd = -1;
-    }
-
+    log_debug("ℹ️ Cleaning up notification socket (FD: %d)\n", info->internal.notify_fd);
+    close_p(&info->internal.notify_fd);
     info->internal.notify_acquired = false;
-    /*
-    if (info->internal.notify_event_slot)
-    {
-        sd_bus_slot_unref(info->internal.notify_event_slot);
-        info->internal.notify_event_slot = NULL;
-    }
-    */
-    log_info("✅ Notification socket successfully detached and cleaned up.\n");
+    log_debug("✅ Notification socket successfully detached and cleaned up.\n");
 }
 
-void send_fd_notification(vbluez_gatt_dbus_info *info)
+void vbluez_cleanup_write_socket(vbluez_gatt_dbus_info_t *info)
 {
+    if (info == nullptr)
+        return;
+
+    log_debug("ℹ️ Cleaning up write socket (FD: %d)\n", info->internal.write_fd);
+    close_p(&info->internal.write_fd);
+    info->internal.write_acquired = false;
+    log_debug("✅ Write socket successfully detached and cleaned up.\n");
+}
+
+void vbluez_cleanup_sockets(vbluez_gatt_dbus_info_t *info)
+{
+    vbluez_cleanup_write_socket(info);
+    vbluez_cleanup_notify_socket(info);   
+}
+
+int vbluez_notify_send(vbluez_gatt_dbus_info_t *info)
+{
+    if (!info || !info->data || info->data_size == 0)
+    {
+        return -EINVAL;
+    }
+
+    if(info->internal.notify_legacy){
+        return vbluez_emit_on_change(info);
+    }
+
     if (!info->internal.notify_acquired || info->internal.notify_fd < 0)
     {
-        return;
+        return -EAGAIN; // Not subscribed yet
     }
+
     if (info->data_size > V_BLUEZ_MTU_MAX_DATA_SIZE)
     {
-        log_error("Date size e %ld should be <20", info->data_size);
-        return;
+        log_error("Data size %zu exceeds max (%d)\n", info->data_size, V_BLUEZ_MTU_MAX_DATA_SIZE);
+        return -EMSGSIZE;
     }
+
     ssize_t written = write(info->internal.notify_fd, info->data, info->data_size);
     if (written < 0)
     {
-        if (errno == EPIPE || errno == EBADF)
+        int err = -errno;
+        if (errno == EPIPE || errno == EBADF || errno == ECONNRESET)
         {
-            cleanup_notify_socket(info);
+            vbluez_cleanup_notify_socket(info);
         }
-    }
-}
-
-int trigger_ble_gamepad_update(vbluez_gatt_dbus_info *info)
-{
-    if (!info || !info->data || info->data_size == 0)
-        return -EINVAL;
-
-    if (info->internal.last_sent_data)
-    {
-        if (memcmp(info->data, info->internal.last_sent_data, info->data_size) == 0)
-        {
-            return 0;
-        }
-    }
-    else
-    {
-        info->internal.last_sent_data = malloc(info->data_size);
-        if (!info->internal.last_sent_data)
-            return -ENOMEM;
+        return err;
     }
 
-    /* 2. STRATEGY A: High-Performance Socket (AcquireNotify Mode) */
-    if (info->internal.notify_acquired && info->internal.notify_fd >= 0)
-    {
-        if (info->data_size > 20)
-        {
-            fprintf(stderr, "Data size %zu exceeds BLE notification limit\n", info->data_size);
-            return -EMSGSIZE;
-        }
-
-        ssize_t written = write(info->internal.notify_fd, info->data, info->data_size);
-        if (written >= 0)
-        {
-            memcpy(info->internal.last_sent_data, info->data, info->data_size);
-            return 0;
-        }
-
-        if (errno == EPIPE || errno == EBADF)
-        {
-            cleanup_notify_socket(info);
-        }
-    }
-
-    /* 3. STRATEGY B: Legacy Mode (Uses internal info->bus pointer) */
-    if (!info->internal.bus || !info->path || !info->bluez_interface)
-    {
-        return -EINVAL;
-    }
-
-    int r = sd_bus_emit_properties_changed(
-        info->internal.bus, // Automatically pulled from the struct state
-        info->path,
-        info->bluez_interface,
-        "Value",
-        nullptr);
-
-    if (r >= 0)
-    {
-        memcpy(info->internal.last_sent_data, info->data, info->data_size);
-    }
-
-    return r;
+    return 0;
 }
 
 int vbluez_property_get_bytes(sd_bus *bus, const char *path, const char *interface,
                               const char *property, sd_bus_message *reply,
-                              void *userdata, sd_bus_error *ret_error)
+                              void *userdata, sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = (vbluez_gatt_dbus_info *)userdata;
-    if (!info || !info->internal.notify || !info->data)
+    (void) bus;
+    (void) error;
+    log_debug("⚪ Get Bytes [%s][%s][%s]\n", path, interface, property);
+    vbluez_gatt_dbus_info_t *info = (vbluez_gatt_dbus_info_t *)userdata;
+    if (!info || !info->internal.notify_legacy || !info->data)
     {
-        return sd_bus_reply_method_return(reply, "ay", 0, nullptr);
+        return sd_bus_message_append_array(reply, 'y', nullptr, 0);
     }
     // Automatically wraps and sends your raw byte array as 'ay'
     return sd_bus_message_append_array(reply, 'y', info->data, info->data_size);
@@ -217,9 +167,12 @@ int vbluez_property_get_bytes(sd_bus *bus, const char *path, const char *interfa
 
 int vbluez_property_get_value(sd_bus *bus, const char *path, const char *interface,
                               const char *property, sd_bus_message *reply,
-                              void *userdata, sd_bus_error *ret_error)
+                              void *userdata, sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = userdata;
+    (void) bus;
+    (void) error;
+    log_debug("⚪ Get Value [%s][%s][%s]\n", path, interface, property);
+    vbluez_gatt_dbus_info_t *info = userdata;
     if (!info || info->data == nullptr || info->data_size == 0)
     {
         return sd_bus_message_append_array(reply, 'y', nullptr, 0);
@@ -231,14 +184,14 @@ int vbluez_property_get_value(sd_bus *bus, const char *path, const char *interfa
  * Reads the battery capacity from sysfs.
  * Returns a value from 0-100, or 255 on error.
  */
-uint8_t read_hardware_battery_level(void)
+static uint8_t read_hardware_battery_level(void)
 {
     // Replace 'BAT0' with your actual battery name from /sys/class/power_supply/
     const char *battery_path = "/sys/class/power_supply/BAT0/capacity";
-    FILE *fp;
+    
     char buffer[8];
     uint8_t level = 100;
-    fp = fopen(battery_path, "r");
+    _cleanup_(fclose_p) FILE *fp = fopen(battery_path, "r");
     if (fp == nullptr)
     {
         perror("Failed to open battery sysfs");
@@ -253,34 +206,20 @@ uint8_t read_hardware_battery_level(void)
             val = 100;
         level = (uint8_t)val;
     }
-    fclose(fp);
     return level;
 }
 
 // Battery level reader
 int vbluez_property_get_battery(sd_bus *bus, const char *path, const char *interface,
                                 const char *property, sd_bus_message *reply,
-                                void *userdata, sd_bus_error *ret_error)
+                                void *userdata, sd_bus_error *error)
 {
-    uint8_t level = read_hardware_battery_level();
+    (void) bus;
+    (void) error;
+    (void) userdata;
+    log_debug("⚪ Get Battery [%s][%s][%s]\n", path, interface, property);
+    uint8_t level = read_hardware_battery_level(); 
     return sd_bus_message_append(reply, "y", level);
-}
-
-// Rumble output receiver (Handles Write Without Response automatically)
-int property_set_rumble(sd_bus *bus, const char *path, const char *interface,
-                        const char *property, sd_bus_message *value,
-                        void *userdata, sd_bus_error *ret_error)
-{
-    const void *data;
-    size_t n_elements;
-    // sd-bus automatically hands you the already-extracted raw value type
-    int r = sd_bus_message_read_array(value, 'y', &data, &n_elements);
-    if (r >= 0 && n_elements > 0)
-    {
-        const uint8_t *bytes = data;
-        printf("🏎️ Rumble Data Received: 0x%02x (%zu bytes)\n", bytes[0], n_elements);
-    }
-    return 1;
 }
 
 /**
@@ -289,17 +228,20 @@ int property_set_rumble(sd_bus *bus, const char *path, const char *interface,
  */
 int vbluez_property_get_uuid(sd_bus *bus, const char *path, const char *interface,
                              const char *property, sd_bus_message *reply,
-                             void *userdata, sd_bus_error *ret_error)
+                             void *userdata, sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = userdata;
+
+    (void) bus;
+    log_debug("⚪ Get UUID [%s][%s][%s]\n", path, interface, property);
+    vbluez_gatt_dbus_info_t *info = userdata;
     if (!info || !info->uuid)
     {
-        return sd_bus_error_setf(ret_error, SD_BUS_ERROR_FAILED, "Missing UUID");
+        return sd_bus_error_setf(error, SD_BUS_ERROR_FAILED, "Missing UUID");
     }
     return sd_bus_message_append(reply, "s", info->uuid);
 }
 
-void split_bluez_path(const char *path, char **parent)
+static inline void split_bluez_path(const char *path, char **parent)
 {
     const char *last_slash = strrchr(path, '/');
     if (last_slash == nullptr)
@@ -317,53 +259,6 @@ void split_bluez_path(const char *path, char **parent)
     }
 }
 
-// int vbluez_property_get_parent(
-//     sd_bus *bus,
-//     const char *path,
-//     const char *interface,
-//     const char *property,
-//     sd_bus_message *reply,
-//     void *userdata,
-//     sd_bus_error *error)
-// {
-//     vbluez_gatt_characteristic *config = userdata;
-
-//     char *parent = nullptr;
-//     split_bluez_path(config->info->path, &parent);
-//     int r = sd_bus_message_append(reply, "o", parent);
-//     free(parent);
-//     return r;
-// }
-
-// int vbluez_property_get_parent(
-//     sd_bus *bus,
-//     const char *path,
-//     const char *interface,
-//     const char *property,
-//     sd_bus_message *reply,
-//     void *userdata,
-//     sd_bus_error *error)
-// {
-//     // Fix: Properly cast userdata to our standard data node
-//     vbluez_gatt_dbus_info *info = (vbluez_gatt_dbus_info *)userdata;
-//     if (!info || !info->path) {
-//         return sd_bus_error_setf(error, SD_BUS_ERROR_FAILED, "Missing node info path context");
-//     }
-
-//     // Fix: Check if BlueZ is inspecting a Service or a Characteristic/Descriptor
-//     if (strcmp(interface, "org.bluez.GattService1") == 0) {
-//         // "Primary" property expects a boolean ("b"). True (1) means primary.
-//         return sd_bus_message_append(reply, "b", 1);
-//     }
-
-//     // For Characteristics and Descriptors, extract and return the parent Object Path ("o")
-//     char *parent = nullptr;
-//     split_bluez_path(info->path, &parent);
-
-//     int r = sd_bus_message_append(reply, "o", parent);
-//     free(parent);
-//     return r;
-// }
 
 int vbluez_property_get_parent(
     sd_bus *bus,
@@ -374,7 +269,9 @@ int vbluez_property_get_parent(
     void *userdata,
     sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = (vbluez_gatt_dbus_info *)userdata;
+    (void) bus;
+    log_debug("⚪ Get Parent [%s][%s][%s]\n", path, interface, property);
+    vbluez_gatt_dbus_info_t *info = (vbluez_gatt_dbus_info_t *)userdata;
     if (!info || !info->path)
     {
         return sd_bus_error_setf(error, SD_BUS_ERROR_FAILED, "Missing context");
@@ -401,19 +298,6 @@ int vbluez_property_get_parent(
     return sd_bus_error_setf(error, SD_BUS_ERROR_FAILED, "Unknown property: %s", property);
 }
 
-// int vbluez_property_get_flags(
-//     sd_bus *bus,
-//     const char *path,
-//     const char *interface,
-//     const char *property,
-//     sd_bus_message *reply,
-//     void *userdata,
-//     sd_bus_error *error)
-// {
-//     vbluez_gatt_characteristic *config = userdata;
-//     return sd_bus_message_append_strv(reply, (char **)config->info->flags);
-// }
-
 int vbluez_property_get_flags(
     sd_bus *bus,
     const char *path,
@@ -423,8 +307,11 @@ int vbluez_property_get_flags(
     void *userdata,
     sd_bus_error *error)
 {
-    // Fix: Cast directly to the info node
-    vbluez_gatt_dbus_info *info = (vbluez_gatt_dbus_info *)userdata;
+
+    (void) bus;
+    (void) error;
+    log_debug("⚪ Get Flags [%s][%s][%s]\n", path, interface, property);
+    vbluez_gatt_dbus_info_t *info = (vbluez_gatt_dbus_info_t *)userdata;
     if (!info || !info->flags)
     {
         // Return an empty string array safely if no flags are assigned
@@ -443,15 +330,18 @@ int vbluez_property_get_notifying(
     void *userdata,
     sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = userdata;
+    (void) bus;
+    (void) error;
+    log_debug("⚪ Get Notifying [%s][%s][%s]\n", path, interface, property);
+    vbluez_gatt_dbus_info_t *info = userdata;
 
-    if (!info || !info->internal.notify)
+    if (!info || !info->internal.notify_legacy)
     {
         // Return false/0 safely if context tracking isn't fully initialized
         return sd_bus_message_append(reply, "b", 0);
     }
 
-    return sd_bus_message_append(reply, "b", info->internal.notify);
+    return sd_bus_message_append(reply, "b", info->internal.notify_legacy);
 }
 
 int vbluez_property_get_notify_acquired(
@@ -463,9 +353,12 @@ int vbluez_property_get_notify_acquired(
     void *userdata,
     sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = userdata;
+    (void) bus;
+    (void) error;
+    log_debug("⚪ Notify Acquired [%s][%s][%s]\n", path, interface, property);  
+    vbluez_gatt_dbus_info_t *info = userdata;
 
-    if (!info || !info->internal.notify)
+    if (!info)
     {
         return sd_bus_message_append(reply, "b", 0);
     }
@@ -473,9 +366,31 @@ int vbluez_property_get_notify_acquired(
     return sd_bus_message_append(reply, "b", info->internal.notify_acquired);
 }
 
-int vbluez_handle_read_value(sd_bus_message *m, void *userdata, sd_bus_error *ret_error)
+int vbluez_property_get_write_acquired(
+    sd_bus *bus,
+    const char *path,
+    const char *interface,
+    const char *property,
+    sd_bus_message *reply,
+    void *userdata,
+    sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = userdata;
+    (void) bus;
+    (void) error;
+    log_debug("⚪ Notify Acquired [%s][%s][%s]\n", path, interface, property);  
+    vbluez_gatt_dbus_info_t *info = userdata;
+    if (!info)
+    {
+        return sd_bus_message_append(reply, "b", 0);
+    }
+
+    return sd_bus_message_append(reply, "b", info->internal.write_acquired);
+}
+
+int vbluez_handle_read_value(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+    (void) error;
+    vbluez_gatt_dbus_info_t *info = userdata;
     sd_bus_message *reply = nullptr;
     int r;
 
@@ -500,14 +415,43 @@ int vbluez_handle_read_value(sd_bus_message *m, void *userdata, sd_bus_error *re
     return sd_bus_send(nullptr, reply, nullptr);
 }
 
-int vbluez_handle_write_value(sd_bus_message *m, void *userdata, sd_bus_error *ret_error)
+int vbluez_handle_write_value(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
+    (void) error;
+    vbluez_gatt_dbus_info_t *info = userdata;
+    if (!info)
+    {
+        return sd_bus_reply_method_errorf(m, SD_BUS_ERROR_INVALID_ARGS, "Missing dbus info context");
+    }
+
+    const void *bytes = nullptr;
+    size_t len = 0;
+    int r = sd_bus_message_read_array(m, 'y', &bytes, &len);
+    if (r < 0)
+        return r;
+
+    r = sd_bus_message_skip(m, "a{sv}");
+    if (r < 0)
+        return r;
+
+    // r = vbluez_gatt_store_incoming_data(info, bytes, len);
+    //  if (r < 0)
+    //      return r;
+
+    // if (info->on_write)
+    // {
+    //     r = info->on_write(info);
+    //     if (r < 0)
+    //         return r;
+    // }
+
     return sd_bus_reply_method_return(m, nullptr);
 }
 
-int vbluez_handle_acquire_notify(sd_bus_message *m, void *userdata, sd_bus_error *ret_error)
+int vbluez_handle_acquire_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = userdata;
+    (void) error;
+    vbluez_gatt_dbus_info_t *info = userdata;
 
     if (!info)
     {
@@ -554,30 +498,53 @@ int vbluez_handle_acquire_notify(sd_bus_message *m, void *userdata, sd_bus_error
     return r;
 }
 
-int send_notification(sd_event_source *s, uint64_t usec, void *userdata)
+int vbluez_handle_acquire_write(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = userdata;
+    (void) error;
+    vbluez_gatt_dbus_info_t *info = userdata;
+    if (!info)
+        return sd_bus_reply_method_errorf(m, SD_BUS_ERROR_INVALID_ARGS, "Invalid context");
 
-    if (!info->internal.notify)
-        return 0;
+    if (info->internal.write_acquired)
+        return sd_bus_reply_method_errorf(m, "org.bluez.Error.NotPermitted", "Write pathway already acquired");
 
-    // uint64_t next;
-    // sd_event_now(sd_event_source_get_event(s), &next, info->internal.timer_source);
-    // sd_event_source_set_time(s, next + ((uint64_t)info->internal.report_rate * 1000));
-    return 1;
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, fds) < 0)
+        return sd_bus_reply_method_errorf(m, SD_BUS_ERROR_FAILED, "Failed to create socket pair: %m");
+
+    info->internal.write_fd = fds[0];
+    info->internal.write_acquired = true;
+
+    if (info->internal.mtu == 0)
+        info->internal.mtu = V_BLUEZ_MTU_SIZE(info->data_size > 0 ? info->data_size : V_BLUEZ_MTU_MAX_DATA_SIZE);
+
+    int r = sd_bus_reply_method_return(m, "hq", fds[1], info->internal.mtu);
+    close(fds[1]);
+
+    return r;
 }
 
-int vbluez_handle_start_notify(sd_bus_message *m, void *userdata, sd_bus_error *ret_error)
-{
 
-    vbluez_gatt_dbus_info *info = userdata;
+int vbluez_handle_start_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+    (void) error;
+    vbluez_gatt_dbus_info_t *info = userdata;
 
     if (!info)
     {
         return sd_bus_reply_method_errorf(m, SD_BUS_ERROR_INVALID_ARGS, "Invalid context or HID report structure missing");
     }
 
-    info->internal.notify = info->data_size > 0;
+    if (!info->internal.last_sent_data)
+    {
+        info->internal.last_sent_data = calloc(1,info->data_size);
+    }
+    if (!info->internal.last_sent_data)
+    {
+        return sd_bus_reply_method_errorf(m, SD_BUS_ERROR_INVALID_ARGS, "Got out of memory for last sent data");
+    }
+
+    info->internal.notify_legacy = info->data_size > 0;
     // if (info->internal.notify)
     // {
     //     if (info->internal.timer_source)
@@ -594,16 +561,17 @@ int vbluez_handle_start_notify(sd_bus_message *m, void *userdata, sd_bus_error *
     return sd_bus_reply_method_return(m, nullptr);
 }
 
-int vbluez_handle_stop_notify(sd_bus_message *m, void *userdata, sd_bus_error *ret_error)
+int vbluez_handle_stop_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
-    vbluez_gatt_dbus_info *info = userdata;
+    (void) error;
+    vbluez_gatt_dbus_info_t *info = userdata;
     if (!info)
     {
         return sd_bus_reply_method_errorf(m, SD_BUS_ERROR_INVALID_ARGS, "Invalid context or HID report structure missing");
     }
-    if (info->internal.notify)
+    if (info->internal.notify_legacy)
     {
-        info->internal.notify = false;
+        info->internal.notify_legacy = false;
     }
     return sd_bus_reply_method_return(m, nullptr);
 }

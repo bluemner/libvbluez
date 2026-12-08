@@ -14,7 +14,7 @@ A lightweight C library and D-Bus daemon built on `systemd/sd-bus` and Linux Blu
 ```mermaid
 graph TD
     subgraph User_App["Application / Virtual Peripheral"]
-        APP[vbluez_t Context]
+        APP[vbluez_t Context & vbluez_profile]
         GATT[GATT Tree<br/>App / Service / Char / Desc]
         ADV[BLE Advertisement]
         SOCK[SEQPACKET Socket<br/>AcquireNotify]
@@ -39,6 +39,7 @@ graph TD
     MGR -- "MGMT_OP_SET_PUBLIC_ADDRESS<br/>MGMT_OP_SET_POWERED" --> MGMT
     MGMT --> HCI
     BLUEZ --> HCI
+
 ```
 
 ---
@@ -51,10 +52,15 @@ When `vbluez_init()` is called, the library binds the GATT object hierarchy to `
 sequenceDiagram
     participant App as Application
     participant Lib as vbluez Library
-    participant Bus as System D-Bus (org.bluez)
+    participant Bus as System D-Bus (org.bluez / com.vbluez)
+    
 
-    App->>Lib: Build GATT Tree (App -> Service -> Char -> Desc)
-    App->>Lib: vbluez_init(&vbluez)
+    App->>Lib: Build vbluez_profile & GATT Tree
+    App->>Lib: vbluez_add_profile(vbluez, profile)
+    App->>Lib: vbluez_init(vbluez)
+    opt use_local_macaddress
+    Lib->>Bus: sd_bus_change mac address() (com.vbluez)
+    end
     Lib->>Bus: sd_bus_add_object_manager() & vtables
     Lib->>Bus: RegisterAdvertisement object vtable
     Lib->>Bus: RegisterApplication (Async)
@@ -78,6 +84,7 @@ sequenceDiagram
 
     App->>Lib: vbluez_free(&vbluez)
     Lib->>Bus: UnregisterAdvertisement & UnregisterApplication
+
 ```
 
 ---
@@ -92,9 +99,8 @@ sequenceDiagram
 | `vbluez-gatt.events.c` | Property getters/setters, `StartNotify`/`StopNotify`/`AcquireNotify` handlers, and data emission (`trigger_ble_gamepad_update`). |
 | `vbluez-advertisement.c` | `org.bluez.LEAdvertisement1` vtable, property serialization, and sync/async registration. |
 | `vbluez-commands.c` | Raw kernel MGMT socket commands (`MGMT_OP_SET_POWERED`, `MGMT_OP_SET_PUBLIC_ADDRESS`), HCI status checks, and LAA MAC address utilities. |
-| `vbluez-dbus.c` | D-Bus client helpers for calling `com.vbluez.AdapterManager`, watching bus name ownership, and waiting for adapter `Powered` state transitions. |
-| `adapter-manager.c` | Standalone system daemon exposing `PowerOff`, `PowerOn`, and `SetMacAddress` over D-Bus. |
-
+| `vbluez-dbus-client.c` | D-Bus client helpers for calling `com.vbluez.AdapterManager`, watching bus name ownership, and waiting for adapter `Powered` state transitions. |
+| `vbluez-dbus-helper.c` | Standalone service for setting changing macaddress |
 ---
 
 ## Quick Start: Creating a Virtual BLE Peripheral
@@ -108,78 +114,144 @@ sequenceDiagram
 ```c
 #include <signal.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <systemd/sd-bus.h>
 #include "vbluez.h"
+#include "vbluez-core.h"
+#include "vbluez-gatt.h"
+#include "vbluez-gatt.register.h"
 
 static volatile bool keep_running = true;
 static void handle_signal(int sig) { (void)sig; keep_running = false; }
 
+static const uint8_t MOCK_REPORT_MAP[] = { 0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0 };
+static const uint8_t MOCK_REF_DESC[]   = { 0x01, 0x01 }; /* Report ID 1, Input Report */
+
+static const char *FLAGS_READ[]        = { "read", NULL };
 static const char *FLAGS_READ_NOTIFY[] = { "read", "notify", NULL };
-static uint8_t report_data[8] = { 0 };
+
+/* Helper to allocate and populate a GATT D-Bus node */
+static vbluez_gatt_dbus_info *create_dbus_info_node(
+    const char *uuid, const char *path, const char *interface,
+    const char **flags, void *data, size_t size, const sd_bus_vtable *vtable)
+{
+    vbluez_gatt_dbus_info *info;
+    if (vbluez_gatt_dbus_info_new(&info) < 0) {
+        return NULL;
+    }
+
+    info->uuid            = uuid;
+    info->path            = path;
+    info->bluez_interface = interface;
+    info->flags           = flags;
+    info->data            = data;
+    info->vtable          = vtable;
+    *(size_t *)&info->data_size = size;
+    return info;
+}
+
+int setup_profile(vbluez_t *vbluez)
+{
+    vbluez_profile *profile;
+    vbluez_profile_new(&profile);
+
+    /* 1. Configure Identity, MAC Address, and Advertisement */
+    vbluez_macaddress_from_string("B6:13:21:54:4F:F6", profile->macaddress);
+    profile->name  = "vbluez-test";
+    profile->alias = "vbluez";
+
+    profile->advertisement.adapter          = "/org/bluez/hci0";
+    profile->advertisement.application_path = "/com/vbluez/test";
+    profile->advertisement.path             = "/com/vbluez/adv0";
+    profile->advertisement.local_name       = "Virtual Controller";
+    profile->advertisement.appearance       = APPEARANCE_GAMEPAD;
+    profile->advertisement.type             = "peripheral";
+
+    /* 2. Configure Device Information Service (DIS) Metadata */
+    profile->service_info.manufacture_name  = "Demo";
+    profile->service_info.model_number      = "GATT-v2";
+    profile->service_info.serial_number     = "12345-BT-PLUS";
+    profile->service_info.hardware_revision = "HW-Rev3";
+    profile->service_info.firmware_revision = "FW-sd-dbus-0.9";
+    profile->service_info.software_revision = "SW-Linux-Core";
+
+    /* 3. Build Top-Down GATT Tree: Application -> Service -> Characteristics -> Descriptor */
+    profile->application = calloc(1, sizeof(vbluez_gatt_application));
+    profile->application->info = create_dbus_info_node(
+        NULL, "/com/vbluez/test", ORG_BLUEZ_GATT_APPLICATION_1,
+        NULL, NULL, 0, NULL
+    );
+
+    profile->application->services_size = 1;
+    profile->application->services = calloc(1, sizeof(vbluez_gatt_service *));
+
+    vbluez_gatt_service *service0 = calloc(1, sizeof(vbluez_gatt_service));
+    service0->info = create_dbus_info_node(
+        GATT_SERVICE_HID_UUID, "/com/vbluez/test/service0", ORG_BLUEZ_GATT_SERVICE_1,
+        NULL, NULL, 0, vbluez_gatt_service_vtable
+    );
+    profile->application->services[0] = service0;
+
+    service0->characteristics_size = 2;
+    service0->characteristics = calloc(2, sizeof(vbluez_gatt_characteristic *));
+
+    /* Characteristic A: Read-Only HID Report Map */
+    vbluez_gatt_characteristic *char0 = calloc(1, sizeof(vbluez_gatt_characteristic));
+    char0->info = create_dbus_info_node(
+        GATT_CHAR_REPORT_MAP_UUID, "/com/vbluez/test/service0/char0", ORG_BLUEZ_GATT_CHARACTERISTIC_1,
+        FLAGS_READ, (void *)MOCK_REPORT_MAP, sizeof(MOCK_REPORT_MAP),
+        vbluez_gatt_read_characteristic_vtable
+    );
+    service0->characteristics[0] = char0;
+
+    /* Characteristic B: Input Report with Notify + Report Reference Descriptor */
+    vbluez_gatt_characteristic *char1 = calloc(1, sizeof(vbluez_gatt_characteristic));
+    char1->info = create_dbus_info_node(
+        GATT_CHAR_REPORT_UUID, "/com/vbluez/test/service0/char1", ORG_BLUEZ_GATT_CHARACTERISTIC_1,
+        FLAGS_READ_NOTIFY, NULL, 0,
+        vbluez_gatt_notification_characteristic_vtable
+    );
+    service0->characteristics[1] = char1;
+
+    char1->descriptors_size = 1;
+    char1->descriptors = calloc(1, sizeof(vbluez_gatt_descriptor *));
+
+    vbluez_gatt_descriptor *desc0 = calloc(1, sizeof(vbluez_gatt_descriptor));
+    desc0->info = create_dbus_info_node(
+        GATT_DESCRIPTOR_REPORT_REFERENCE_UUID, "/com/vbluez/test/service0/char1/desc0",
+        ORG_BLUEZ_GATT_DESCRIPTOR_1, FLAGS_READ, (void *)MOCK_REF_DESC, sizeof(MOCK_REF_DESC),
+        vbluez_gatt_descriptor_vtable
+    );
+    char1->descriptors[0] = desc0;
+
+    /* 4. Attach Profile to vbluez Context */
+    return vbluez_add_profile(vbluez, profile);
+}
 
 int main(void)
 {
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
 
-    /* 1. Allocate top-level context (uses GCC/Clang cleanup attribute) */
-    _cleanup_vbluez_ vbluez_t *vbluez = vbluez_new();
+    _cleanup_vbluez_ vbluez_t *vbluez;
+    vbluez_new(vbluez);
     if (!vbluez) return EXIT_FAILURE;
 
-    /* 2. Configure BLE Advertisement */
-    vbluez->advertisement.adapter          = "/org/bluez/hci0";
-    vbluez->advertisement.application_path = "/com/vbluez/app";
-    vbluez->advertisement.path             = "/com/vbluez/adv0";
-    vbluez->advertisement.local_name       = "Virtual BLE Controller";
-    vbluez->advertisement.appearance       = APPEARANCE_GAMEPAD;
-    vbluez->advertisement.type             = "peripheral";
+    if (setup_profile(vbluez) != 0) {
+        return EXIT_FAILURE;
+    }
 
-    /* 3. Build GATT Tree: Application -> Service -> Characteristic */
-    vbluez->config.application = calloc(1, sizeof(vbluez_gatt_application));
-    vbluez_gatt_dbus_info_new(&vbluez->config.application->info);
-    vbluez->config.application->info->path            = "/com/vbluez/app";
-    vbluez->config.application->info->bluez_interface = ORG_BLUEZ_GATT_APPLICATION_1;
-
-    vbluez->config.application->services_size = 1;
-    vbluez->config.application->services = calloc(1, sizeof(vbluez_gatt_service *));
-
-    vbluez_gatt_service *svc = calloc(1, sizeof(vbluez_gatt_service));
-    vbluez_gatt_dbus_info_new(&svc->info);
-    svc->info->uuid            = GATT_SERVICE_HID_UUID;
-    svc->info->path            = "/com/vbluez/app/service0";
-    svc->info->bluez_interface = ORG_BLUEZ_GATT_SERVICE_1;
-    svc->info->vtable          = vbluez_gatt_service_vtable;
-    vbluez->config.application->services[0] = svc;
-
-    svc->characteristics_size = 1;
-    svc->characteristics = calloc(1, sizeof(vbluez_gatt_characteristic *));
-
-    vbluez_gatt_characteristic *chr = calloc(1, sizeof(vbluez_gatt_characteristic));
-    vbluez_gatt_dbus_info_new(&chr->info);
-    chr->info->uuid            = GATT_CHAR_REPORT_UUID;
-    chr->info->path            = "/com/vbluez/app/service0/char0";
-    chr->info->bluez_interface = ORG_BLUEZ_GATT_CHARACTERISTIC_1;
-    chr->info->flags           = FLAGS_READ_NOTIFY;
-    chr->info->data            = report_data;
-    *(size_t *)&chr->info->data_size = sizeof(report_data);
-    chr->info->vtable          = vbluez_gatt_notification_characteristic_vtable;
-    svc->characteristics[0] = chr;
-
-    /* 4. Register objects on System D-Bus and start advertising */
+    /* Register objects on System D-Bus and start advertising */
     if (vbluez_init(vbluez) != 0) {
         return EXIT_FAILURE;
     }
 
-    /* 5. Process D-Bus events */
+    /* Process D-Bus events */
     while (keep_running) {
         int r = sd_bus_process(vbluez->internal.bus, NULL);
         if (r < 0) break;
         if (r > 0) continue;
-
-        /* Example: Push updated report data when state changes */
-        // report_data[0] = 0x01;
-        // trigger_ble_gamepad_update(chr->info);
 
         r = sd_bus_wait(vbluez->internal.bus, 500000);
         if (r < 0 && r != -EINTR) break;

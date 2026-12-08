@@ -162,7 +162,7 @@ int main(int argc, char *argv[])
     bluez_gatt config;
     hid_device_t *device = new_hid_device();
     hid_device_t *last_device = new_hid_device();
-    service_info_t service_info;
+    vbluez_service_info_t service_info;
     
     init_config(&config, "/com/bluetooth/test", device, last_device, &service_info, NULL);
 
