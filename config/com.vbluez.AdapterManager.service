@@ -1,0 +1,6 @@
+# /etc/dbus-1/system-services/com.vbluez.AdapterManager.service
+[D-BUS Service]
+Name=com.vbluez.AdapterManager
+Exec=/bin/false
+User=root
+SystemdService=vbluez-helper.service
